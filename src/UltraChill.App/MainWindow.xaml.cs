@@ -35,7 +35,8 @@ public partial class MainWindow : Window
 
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
     {
-        TitleVersionText.Text = $"UltraChill v{GitHubUpdater.GetCurrentVersion().ToString(3)}";
+        string priv = App.IsRunningAsAdministrator() ? "Admin" : "User - Hạn chế điều khiển";
+        TitleVersionText.Text = $"UltraChill v{GitHubUpdater.GetCurrentVersion().ToString(3)} [{priv}]";
 
         if (string.IsNullOrEmpty(_configStore.Config.MasterPinHash))
         {
@@ -92,11 +93,15 @@ public partial class MainWindow : Window
             ServiceBadge.Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(6, 78, 59));
             ToggleHostBtn.IsEnabled = false;
             ToggleHostBtn.Content = "Đang chạy qua Service";
+            InstallServiceBtn.IsEnabled = false;
+            InstallServiceBtn.Content = "Service đang chạy";
             AppendLog("Phát hiện UltraChill Host Agent đang được bảo vệ bởi Windows Service.");
         }
         else
         {
-            ServiceStatusText.Text = "Watchdog Service: Chưa bật (Chạy chế độ App)";
+            ServiceStatusText.Text = App.IsRunningAsAdministrator()
+                ? "Watchdog Service: Chưa bật (Chế độ Admin)"
+                : "Watchdog Service: Chưa bật (Chế độ User - nên bật Admin/Service)";
         }
     }
 
@@ -193,6 +198,74 @@ public partial class MainWindow : Window
     private void OpenLogs_Click(object sender, RoutedEventArgs e)
     {
         Process.Start(new ProcessStartInfo("explorer.exe", AuditLogger.LogDirectory) { UseShellExecute = true });
+    }
+
+    private async void InstallService_Click(object sender, RoutedEventArgs e)
+    {
+        if (!App.IsRunningAsAdministrator())
+        {
+            MessageBox.Show("Cần chạy UltraChill với quyền Administrator để cài đặt Windows Service.", "Thiếu quyền Admin", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        string serviceExe = System.IO.Path.Combine(AppContext.BaseDirectory, "UltraChill.Service.exe");
+        if (!System.IO.File.Exists(serviceExe))
+        {
+            MessageBox.Show($"Không tìm thấy UltraChill.Service.exe tại:\n{serviceExe}", "Thiếu file Service", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
+
+        try
+        {
+            InstallServiceBtn.IsEnabled = false;
+            InstallServiceBtn.Content = "Đang cài Service...";
+
+            await _hostServer.StopAsync();
+
+            int port = _configStore.Config.ListenPort;
+            string psScriptPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "ultrachill_install_svc.ps1");
+            string psContent = $@"
+$ErrorActionPreference = 'Continue'
+if (Get-Service -Name 'UltraChillService' -ErrorAction SilentlyContinue) {{
+    Stop-Service -Name 'UltraChillService' -Force -ErrorAction SilentlyContinue
+    sc.exe delete 'UltraChillService' | Out-Null
+    Start-Sleep -Seconds 2
+}}
+sc.exe create 'UltraChillService' binPath= '""{serviceExe}""' start= auto DisplayName= 'UltraChill Remote Desktop Watchdog' | Out-Null
+sc.exe failure 'UltraChillService' reset= 0 actions= restart/1000/restart/1000/restart/1000 | Out-Null
+New-NetFirewallRule -DisplayName 'UltraChill Remote Desktop ({port})' -Direction Inbound -Protocol TCP -LocalPort {port} -Action Allow -ErrorAction SilentlyContinue | Out-Null
+Start-Service -Name 'UltraChillService'
+";
+            System.IO.File.WriteAllText(psScriptPath, psContent);
+
+            var psi = new ProcessStartInfo
+            {
+                FileName = "powershell.exe",
+                Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{psScriptPath}\"",
+                CreateNoWindow = true,
+                UseShellExecute = false
+            };
+            using var proc = Process.Start(psi);
+            if (proc is not null)
+                await proc.WaitForExitAsync();
+
+            await Task.Delay(1500);
+            CheckServiceStatus();
+            MessageBox.Show("Đã cài đặt & khởi động UltraChillService (SYSTEM) thành công! Từ nay máy này được bảo vệ chống tắt tuyệt đối và điều khiển được cả UAC/Lock Screen.", "Thành công", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"Lỗi cài đặt Service: {ex.Message}", "Lỗi", MessageBoxButton.OK, MessageBoxImage.Error);
+            TryStartHostServer();
+        }
+        finally
+        {
+            if (!_serviceRunning)
+            {
+                InstallServiceBtn.IsEnabled = true;
+                InstallServiceBtn.Content = "Bật Watchdog Service (SYSTEM)";
+            }
+        }
     }
 
     private void SecurityOption_Click(object sender, RoutedEventArgs e)
