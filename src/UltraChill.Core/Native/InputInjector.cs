@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using UltraChill.Core.Protocol;
+using UltraChill.Core.Security;
 
 namespace UltraChill.Core.Native;
 
@@ -63,7 +64,12 @@ public static class InputInjector
             }
         };
 
-        SendInput(1, [input], Marshal.SizeOf<INPUT>());
+        uint sent = SendInput(1, [input], Marshal.SizeOf<INPUT>());
+        if (sent == 0)
+        {
+            int err = Marshal.GetLastWin32Error();
+            LogSendInputErrorOnce(err);
+        }
     }
 
     public static void InjectKey(KeyInputPayload payload)
@@ -76,6 +82,10 @@ public static class InputInjector
         if (payload.IsExtended)
             flags |= KEYEVENTF_EXTENDEDKEY;
 
+        ushort scan = payload.ScanCode != 0
+            ? payload.ScanCode
+            : (ushort)MapVirtualKey(payload.VirtualKey, 0);
+
         var input = new INPUT
         {
             type = INPUT_KEYBOARD,
@@ -84,7 +94,7 @@ public static class InputInjector
                 ki = new KEYBDINPUT
                 {
                     wVk = payload.VirtualKey,
-                    wScan = payload.ScanCode,
+                    wScan = scan,
                     dwFlags = flags,
                     time = 0,
                     dwExtraInfo = IntPtr.Zero
@@ -92,7 +102,24 @@ public static class InputInjector
             }
         };
 
-        SendInput(1, [input], Marshal.SizeOf<INPUT>());
+        uint sent = SendInput(1, [input], Marshal.SizeOf<INPUT>());
+        if (sent == 0)
+        {
+            int err = Marshal.GetLastWin32Error();
+            LogSendInputErrorOnce(err);
+        }
+    }
+
+    private static long _lastErrorLogTicks;
+
+    private static void LogSendInputErrorOnce(int err)
+    {
+        long now = DateTime.UtcNow.Ticks;
+        if (now - Interlocked.Read(ref _lastErrorLogTicks) > TimeSpan.TicksPerSecond * 10)
+        {
+            Interlocked.Exchange(ref _lastErrorLogTicks, now);
+            AuditLogger.Log("HOST", $"SendInput failed with Win32 error {err} (possible UIPI elevation block - run as Admin or Service).");
+        }
     }
 
     public static void InjectSpecialKey(SpecialKeyType special)
@@ -170,6 +197,9 @@ public static class InputInjector
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+    [DllImport("user32.dll")]
+    private static extern uint MapVirtualKey(uint uCode, uint uMapType);
 
     [DllImport("sas.dll")]
     private static extern void SendSAS(bool asUser);

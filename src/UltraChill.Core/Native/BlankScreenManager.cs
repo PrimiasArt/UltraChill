@@ -36,7 +36,7 @@ public sealed class BlankScreenManager : IDisposable
         _uiThread = new Thread(() =>
         {
             var bounds = SystemInformation.VirtualScreen;
-            _curtainForm = new Form
+            _curtainForm = new CurtainForm
             {
                 FormBorderStyle = FormBorderStyle.None,
                 BackColor = Color.Black,
@@ -45,7 +45,7 @@ public sealed class BlankScreenManager : IDisposable
                 StartPosition = FormStartPosition.Manual,
                 Location = bounds.Location,
                 Size = bounds.Size,
-                Cursor = Cursors.No
+                Opacity = 1.0
             };
 
             var label = new Label
@@ -59,8 +59,8 @@ public sealed class BlankScreenManager : IDisposable
             _curtainForm.Controls.Add(label);
             _curtainForm.Load += (_, _) =>
             {
-                // Exclude the privacy curtain from screen capture so the remote controller
-                // continues to see the real desktop while the physical monitor stays black.
+                // Make the layered window opaque on physical display while click-through and excluded from capture
+                SetLayeredWindowAttributes(_curtainForm.Handle, 0, 255, LWA_ALPHA);
                 SetWindowDisplayAffinity(_curtainForm.Handle, WDA_EXCLUDEFROMCAPTURE);
                 label.Location = new Point(
                     (_curtainForm.Width - label.Width) / 2,
@@ -109,7 +109,30 @@ public sealed class BlankScreenManager : IDisposable
     }
 
     private const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
+    private const uint LWA_ALPHA = 0x00000002;
+    private const int WS_EX_TRANSPARENT = 0x00000020;
+    private const int WS_EX_TOOLWINDOW = 0x00000080;
+    private const int WS_EX_LAYERED = 0x00080000;
+    private const int WS_EX_NOACTIVATE = 0x08000000;
+
+    private sealed class CurtainForm : Form
+    {
+        protected override bool ShowWithoutActivation => true;
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ExStyle |= WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+                return cp;
+            }
+        }
+    }
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint crKey, byte bAlpha, uint dwFlags);
 }

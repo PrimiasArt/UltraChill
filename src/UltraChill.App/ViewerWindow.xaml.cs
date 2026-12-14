@@ -16,6 +16,7 @@ public partial class ViewerWindow : Window
     private readonly RemoteClientSession _session;
     private readonly DispatcherTimer _pingTimer;
     private bool _isClosing;
+    private long _lastMouseMoveTicks;
 
     public ViewerWindow(RemoteClientSession session)
     {
@@ -98,6 +99,11 @@ public partial class ViewerWindow : Window
 
     private async void Viewport_MouseMove(object sender, MouseEventArgs e)
     {
+        long now = DateTime.UtcNow.Ticks;
+        if (now - _lastMouseMoveTicks < TimeSpan.TicksPerMillisecond * 16)
+            return;
+        _lastMouseMoveTicks = now;
+
         var pos = GetNormalizedPosition(e);
         if (pos is null) return;
         await _session.SendMouseAsync(new MouseInputPayload(MouseAction.Move, pos.Value.NormX, pos.Value.NormY, 0));
