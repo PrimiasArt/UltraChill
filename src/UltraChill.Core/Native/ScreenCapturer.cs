@@ -129,22 +129,82 @@ public sealed class ScreenCapturer : IDisposable
 
 internal static class DesktopHelper
 {
-    private const uint DESKTOP_READOBJECTS = 0x0001;
-    private const uint DESKTOP_WRITEOBJECTS = 0x0080;
-    private const uint DESKTOP_SWITCHDESKTOP = 0x0100;
+    // Full desktop access mask including DESKTOP_JOURNALPLAYBACK (0x0020),
+    // which is strictly required by win32k for SendInput() to succeed.
+    private const uint DESKTOP_ALL_ACCESS =
+        0x0001 | // DESKTOP_READOBJECTS
+        0x0002 | // DESKTOP_CREATEWINDOW
+        0x0004 | // DESKTOP_CREATEMENU
+        0x0008 | // DESKTOP_HOOKCONTROL
+        0x0010 | // DESKTOP_JOURNALRECORD
+        0x0020 | // DESKTOP_JOURNALPLAYBACK
+        0x0040 | // DESKTOP_ENUMERATE
+        0x0080 | // DESKTOP_WRITEOBJECTS
+        0x0100;  // DESKTOP_SWITCHDESKTOP
+
+    private const int UOI_NAME = 2;
 
     public static void SwitchToInputDesktop()
     {
-        IntPtr hDesktop = OpenInputDesktop(0, false, DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS | DESKTOP_SWITCHDESKTOP);
-        if (hDesktop != IntPtr.Zero)
+        IntPtr hInput = OpenInputDesktop(0, false, DESKTOP_ALL_ACCESS);
+        if (hInput == IntPtr.Zero)
+            return;
+
+        try
         {
-            SetThreadDesktop(hDesktop);
-            CloseDesktop(hDesktop);
+            IntPtr hCurrent = GetThreadDesktop(GetCurrentThreadId());
+            string inputName = GetDesktopName(hInput);
+            string currentName = GetDesktopName(hCurrent);
+
+            // Only switch thread desktop when the active desktop actually changed (e.g. Default <-> Winlogon)
+            if (!string.IsNullOrEmpty(inputName) &&
+                !string.Equals(inputName, currentName, StringComparison.OrdinalIgnoreCase))
+            {
+                SetThreadDesktop(hInput);
+            }
+        }
+        finally
+        {
+            CloseDesktop(hInput);
+        }
+    }
+
+    private static string GetDesktopName(IntPtr hDesktop)
+    {
+        if (hDesktop == IntPtr.Zero)
+            return string.Empty;
+
+        IntPtr buf = Marshal.AllocHGlobal(256);
+        try
+        {
+            if (GetUserObjectInformationW(hDesktop, UOI_NAME, buf, 256, out _))
+            {
+                return Marshal.PtrToStringUni(buf) ?? string.Empty;
+            }
+            return string.Empty;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buf);
         }
     }
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern IntPtr OpenInputDesktop(uint dwFlags, bool fInherit, uint dwDesiredAccess);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr GetThreadDesktop(uint dwThreadId);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool GetUserObjectInformationW(
+        IntPtr hObj,
+        int nIndex,
+        IntPtr pvInfo,
+        uint nLength,
+        out uint lpnLengthNeeded);
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool SetThreadDesktop(IntPtr hDesktop);

@@ -3,8 +3,8 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="UltraChill — Personal Secure Remote Desktop"
         Icon="Assets/app_icon.ico"
-        Width="920" Height="620"
-        MinWidth="840" MinHeight="560"
+        Width="940" Height="680"
+        MinWidth="860" MinHeight="620"
         WindowStartupLocation="CenterScreen"
         Background="#0B1120"
         Foreground="#F8FAFC">
@@ -45,6 +45,7 @@
 
             <!-- Left: Allow Remote Control -->
             <Border Grid.Column="0" Background="#111827" BorderBrush="#1F2937" BorderThickness="1" CornerRadius="10" Padding="18">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                 <StackPanel>
                     <TextBlock Text="Cho phép điều khiển (Máy này)" FontSize="16" FontWeight="Bold" Foreground="#60A5FA" Margin="0,0,0,12"/>
 
@@ -80,6 +81,7 @@
                         <Button Content="Mở Audit Log" Background="#334155" Margin="0,0,0,8" Click="OpenLogs_Click"/>
                     </WrapPanel>
                 </StackPanel>
+                </ScrollViewer>
             </Border>
 
             <!-- Right: Control Remote Computer -->
