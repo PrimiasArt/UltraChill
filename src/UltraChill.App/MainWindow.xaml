@@ -74,8 +74,10 @@
 
                     <WrapPanel Margin="0,4,0,0">
                         <Button x:Name="ToggleHostBtn" Content="Khởi động Host" Margin="0,0,8,8" Click="ToggleHost_Click"/>
+                        <Button Content="Gán ID &amp; Pass cố định" Background="#0284C7" Margin="0,0,8,8" Click="FixedCreds_Click"/>
                         <Button Content="Đặt / Đổi Master PIN" Background="#334155" Margin="0,0,8,8" Click="SetPin_Click"/>
-                        <Button Content="Thiết bị tin cậy (Whitelist)" Background="#334155" Margin="0,0,0,8" Click="Whitelist_Click"/>
+                        <Button Content="Thiết bị tin cậy (Whitelist)" Background="#334155" Margin="0,0,8,8" Click="Whitelist_Click"/>
+                        <Button Content="Mở Audit Log" Background="#334155" Margin="0,0,0,8" Click="OpenLogs_Click"/>
                     </WrapPanel>
                 </StackPanel>
             </Border>

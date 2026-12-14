@@ -22,9 +22,12 @@ public partial class MainWindow : Window
         _identity = DeviceIdentity.LoadOrCreate(ConfigStore.DefaultIdentityPath);
         _configStore = new ConfigStore();
         _hostServer = new RemoteHostServer(_identity, _configStore);
-        _hostServer.LogMessage += (_, msg) => Dispatcher.BeginInvoke(() => AppendLog(msg));
         _hostServer.ClientConnected += (_, e) => Dispatcher.BeginInvoke(() => AppendLog($"[+] Kết nối từ {e.Peer.DeviceName} ({e.Peer.DeviceId})"));
         _hostServer.ClientDisconnected += (_, e) => Dispatcher.BeginInvoke(() => AppendLog($"[-] Ngắt kết nối: {e.Peer.DeviceName}"));
+
+        AuditLogger.EntryLogged += (_, line) => Dispatcher.BeginInvoke(() => AppendRawLogLine(line));
+        foreach (string line in AuditLogger.ReadRecentEntries(40))
+            AppendRawLogLine(line);
 
         LoadUiState();
         Loaded += MainWindow_Loaded;
@@ -61,7 +64,9 @@ public partial class MainWindow : Window
 
     private void LoadUiState()
     {
-        DeviceIdBox.Text = _identity.DeviceId;
+        DeviceIdBox.Text = string.IsNullOrWhiteSpace(_configStore.Config.CustomFixedId)
+            ? _identity.DeviceId
+            : $"{_configStore.Config.CustomFixedId} ({_identity.DeviceId})";
         FingerprintText.Text = $"Fingerprint: {_identity.Fingerprint}";
 
         IpListBox.ItemsSource = NetworkHelper.GetLocalAddresses()
@@ -164,6 +169,30 @@ public partial class MainWindow : Window
 
         var win = new TrustedDevicesWindow(_configStore) { Owner = this };
         win.ShowDialog();
+    }
+
+    private void FixedCreds_Click(object sender, RoutedEventArgs e)
+    {
+        if (!VerifyMasterPinIfConfigured("Nhập Master PIN để gán ID & Mật khẩu cố định."))
+            return;
+
+        var dlg = new FixedCredentialsDialog(_configStore.Config.CustomFixedId) { Owner = this };
+        if (dlg.ShowDialog() == true)
+        {
+            _configStore.Config.CustomFixedId = string.IsNullOrWhiteSpace(dlg.FixedId) ? null : dlg.FixedId;
+            if (!string.IsNullOrEmpty(dlg.FixedPassword))
+            {
+                _configStore.Config.FixedAccessPasswordHash = PinProtector.HashPin(dlg.FixedPassword);
+            }
+            _configStore.Save();
+            LoadUiState();
+            AuditLogger.Log("SYS", $"Updated Fixed ID='{_configStore.Config.CustomFixedId ?? "(default)"}' and Fixed Password.");
+        }
+    }
+
+    private void OpenLogs_Click(object sender, RoutedEventArgs e)
+    {
+        Process.Start(new ProcessStartInfo("explorer.exe", AuditLogger.LogDirectory) { UseShellExecute = true });
     }
 
     private void SecurityOption_Click(object sender, RoutedEventArgs e)
@@ -329,7 +358,12 @@ public partial class MainWindow : Window
 
     private void AppendLog(string msg)
     {
-        LogList.Items.Add($"[{DateTime.Now:HH:mm:ss}] {msg}");
+        AppendRawLogLine($"[{DateTime.Now:HH:mm:ss}] {msg}");
+    }
+
+    private void AppendRawLogLine(string line)
+    {
+        LogList.Items.Add(line);
         if (LogList.Items.Count > 200)
             LogList.Items.RemoveAt(0);
         LogList.ScrollIntoView(LogList.Items[^1]);

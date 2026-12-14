@@ -121,4 +121,13 @@ public class SecurityAndProtocolTests
         Assert.False(GitHubUpdater.IsNewerVersion(current, same));
         Assert.Equal(new Version(1, 2, 0), prerelease);
     }
+
+    [Fact]
+    public void AuditLogger_WritesAndReadsEntries()
+    {
+        string marker = $"TestEntry-{Guid.NewGuid():N}";
+        AuditLogger.Log("TEST", marker);
+        var entries = AuditLogger.ReadRecentEntries(20);
+        Assert.Contains(entries, e => e.Contains(marker, StringComparison.Ordinal));
+    }
 }

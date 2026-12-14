@@ -25,6 +25,8 @@ public sealed class SavedPeer
 public sealed class UltraChillConfig
 {
     public int ListenPort { get; set; } = 7890;
+    public string? CustomFixedId { get; set; }
+    public string? FixedAccessPasswordHash { get; set; }
     public string? MasterPinHash { get; set; }
     public bool RequireTrustedDevice { get; set; } = true;
     public bool AllowPinFallbackAuth { get; set; } = true;

@@ -98,31 +98,36 @@ public sealed class RemoteHostServer : IAsyncDisposable
     private async Task HandleClientAsync(TcpClient tcp, CancellationToken ct)
     {
         PeerInfo? peer = null;
+        string remoteIp = tcp.Client.RemoteEndPoint?.ToString() ?? "unknown";
         try
         {
             using var _ = tcp;
             await using var stream = tcp.GetStream();
+            string hostDisplayName = string.IsNullOrWhiteSpace(_configStore.Config.CustomFixedId)
+                ? Environment.MachineName
+                : $"{Environment.MachineName} [{_configStore.Config.CustomFixedId}]";
+
             await using var channel = await EncryptedChannel.HandshakeAsync(
                 stream,
                 _identity,
-                Environment.MachineName,
+                hostDisplayName,
                 isServer: true,
                 ct).ConfigureAwait(false);
 
             peer = channel.RemotePeer;
-            Log($"Handshake OK from {peer.DeviceName} ({peer.DeviceId})");
+            Log($"Handshake OK from {peer.DeviceName} ({peer.DeviceId}) @ {remoteIp}");
 
-            if (!await AuthenticatePeerAsync(channel, peer, ct).ConfigureAwait(false))
+            if (!await AuthenticatePeerAsync(channel, peer, remoteIp, ct).ConfigureAwait(false))
             {
-                Log($"Authentication denied for {peer.DeviceName} ({peer.DeviceId})");
+                Log($"Authentication denied for {peer.DeviceName} ({peer.DeviceId}) @ {remoteIp}");
                 return;
             }
 
             Interlocked.Increment(ref _activeSessions);
             ClientConnected?.Invoke(this, new HostSessionEventArgs { Peer = peer, Message = "Connected" });
-            Log($"Session started with {peer.DeviceName} ({peer.DeviceId})");
+            Log($"Session started with {peer.DeviceName} ({peer.DeviceId}) @ {remoteIp}");
 
-            await RunSessionAsync(channel, ct).ConfigureAwait(false);
+            await RunSessionAsync(channel, peer, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -146,7 +151,7 @@ public sealed class RemoteHostServer : IAsyncDisposable
         }
     }
 
-    private async Task<bool> AuthenticatePeerAsync(EncryptedChannel channel, PeerInfo peer, CancellationToken ct)
+    private async Task<bool> AuthenticatePeerAsync(EncryptedChannel channel, PeerInfo peer, string remoteIp, CancellationToken ct)
     {
         _configStore.Reload();
         var cfg = _configStore.Config;
@@ -154,30 +159,39 @@ public sealed class RemoteHostServer : IAsyncDisposable
         if (_configStore.IsTrustedPublicKey(peer.PublicKeySpki))
         {
             _configStore.TouchTrustedDevice(peer.PublicKeySpki);
+            AuditLogger.Log("HOST", $"Auth OK (Trusted Whitelist): {peer.DeviceName} ({peer.DeviceId}) @ {remoteIp}");
             await channel.SendPacketAsync(PacketType.AuthResult, new byte[] { 1 }, ct).ConfigureAwait(false);
             return true;
         }
 
-        if (cfg.AllowPinFallbackAuth && !string.IsNullOrEmpty(cfg.MasterPinHash))
+        bool hasFixedPass = !string.IsNullOrEmpty(cfg.FixedAccessPasswordHash);
+        bool hasMasterPin = !string.IsNullOrEmpty(cfg.MasterPinHash);
+
+        if (cfg.AllowPinFallbackAuth && (hasFixedPass || hasMasterPin))
         {
             await channel.SendPacketAsync(PacketType.AuthPinRequest, ReadOnlyMemory<byte>.Empty, ct).ConfigureAwait(false);
             var (type, payload) = await channel.ReceivePacketAsync(ct).ConfigureAwait(false);
             if (type == PacketType.AuthPinResponse)
             {
-                string pin = Encoding.UTF8.GetString(payload);
-                if (PinProtector.VerifyPin(pin, cfg.MasterPinHash))
+                string secret = Encoding.UTF8.GetString(payload);
+                bool fixedOk = hasFixedPass && PinProtector.VerifyPin(secret, cfg.FixedAccessPasswordHash);
+                bool pinOk = hasMasterPin && PinProtector.VerifyPin(secret, cfg.MasterPinHash);
+
+                if (fixedOk || pinOk)
                 {
+                    AuditLogger.Log("HOST", $"Auth OK ({(fixedOk ? "Fixed Password" : "Master PIN")}): {peer.DeviceName} ({peer.DeviceId}) @ {remoteIp}");
                     await channel.SendPacketAsync(PacketType.AuthResult, new byte[] { 1 }, ct).ConfigureAwait(false);
                     return true;
                 }
             }
         }
 
+        AuditLogger.Log("HOST", $"Auth DENIED: {peer.DeviceName} ({peer.DeviceId}) @ {remoteIp}");
         await channel.SendPacketAsync(PacketType.AuthResult, new byte[] { 0 }, ct).ConfigureAwait(false);
         return false;
     }
 
-    private async Task RunSessionAsync(EncryptedChannel channel, CancellationToken ct)
+    private async Task RunSessionAsync(EncryptedChannel channel, PeerInfo peer, CancellationToken ct)
     {
         var cfg = _configStore.Config;
         int quality = Math.Clamp(cfg.JpegQuality, 15, 95);
@@ -253,7 +267,11 @@ public sealed class RemoteHostServer : IAsyncDisposable
 
                     case PacketType.SpecialKey:
                         if (payload.Length >= 1)
-                            InputInjector.InjectSpecialKey((SpecialKeyType)payload[0]);
+                        {
+                            var sk = (SpecialKeyType)payload[0];
+                            AuditLogger.Log("HOST", $"SpecialKey {sk} from {peer.DeviceId}");
+                            InputInjector.InjectSpecialKey(sk);
+                        }
                         break;
 
                     case PacketType.ControlCommand:
@@ -261,9 +279,11 @@ public sealed class RemoteHostServer : IAsyncDisposable
                         switch (cmd)
                         {
                             case RemoteControlCommand.SetBlockInput:
+                                AuditLogger.Log("HOST", $"BlockInput={(arg != 0)} by {peer.DeviceId}");
                                 _inputBlocker.SetBlocking(arg != 0);
                                 break;
                             case RemoteControlCommand.SetBlankScreen:
+                                AuditLogger.Log("HOST", $"BlankScreen={(arg != 0)} by {peer.DeviceId}");
                                 _blankScreen.SetBlankScreen(arg != 0);
                                 break;
                             case RemoteControlCommand.SetQuality:
@@ -331,7 +351,11 @@ public sealed class RemoteHostServer : IAsyncDisposable
         t.Join(500);
     }
 
-    private void Log(string msg) => LogMessage?.Invoke(this, msg);
+    private void Log(string msg)
+    {
+        AuditLogger.Log("HOST", msg);
+        LogMessage?.Invoke(this, msg);
+    }
 
     public async ValueTask DisposeAsync()
     {

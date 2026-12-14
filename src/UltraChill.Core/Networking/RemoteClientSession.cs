@@ -79,6 +79,7 @@ public sealed class RemoteClientSession : IAsyncDisposable
 
         _cts = new CancellationTokenSource();
         _recvTask = ReceiveLoopAsync(_cts.Token);
+        AuditLogger.Log("CTRL", $"Connected to {host}:{port} ({_channel.RemotePeer.DeviceName} / {_channel.RemotePeer.DeviceId})");
     }
 
     private async Task ReceiveLoopAsync(CancellationToken ct)
@@ -120,6 +121,7 @@ public sealed class RemoteClientSession : IAsyncDisposable
             reason = ex.Message;
         }
 
+        AuditLogger.Log("CTRL", $"Disconnected from {RemotePeer?.DeviceName ?? "remote"} ({RemotePeer?.DeviceId ?? "?"}): {reason}");
         Disconnected?.Invoke(this, reason);
     }
 
@@ -132,13 +134,19 @@ public sealed class RemoteClientSession : IAsyncDisposable
     public Task SendSpecialKeyAsync(SpecialKeyType special, CancellationToken ct = default) =>
         SendIfConnectedAsync(PacketType.SpecialKey, new[] { (byte)special }, ct);
 
-    public Task SetRemoteBlockInputAsync(bool enabled, CancellationToken ct = default) =>
-        SendIfConnectedAsync(PacketType.ControlCommand,
+    public Task SetRemoteBlockInputAsync(bool enabled, CancellationToken ct = default)
+    {
+        AuditLogger.Log("CTRL", $"SetBlockInput={enabled} on {RemotePeer?.DeviceId}");
+        return SendIfConnectedAsync(PacketType.ControlCommand,
             FrameCodec.EncodeControlCommand(RemoteControlCommand.SetBlockInput, enabled ? 1 : 0), ct);
+    }
 
-    public Task SetRemoteBlankScreenAsync(bool enabled, CancellationToken ct = default) =>
-        SendIfConnectedAsync(PacketType.ControlCommand,
+    public Task SetRemoteBlankScreenAsync(bool enabled, CancellationToken ct = default)
+    {
+        AuditLogger.Log("CTRL", $"SetBlankScreen={enabled} on {RemotePeer?.DeviceId}");
+        return SendIfConnectedAsync(PacketType.ControlCommand,
             FrameCodec.EncodeControlCommand(RemoteControlCommand.SetBlankScreen, enabled ? 1 : 0), ct);
+    }
 
     public Task SetQualityAsync(int quality, CancellationToken ct = default) =>
         SendIfConnectedAsync(PacketType.ControlCommand,
