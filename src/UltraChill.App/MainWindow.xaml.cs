@@ -221,6 +221,7 @@ public partial class MainWindow : Window
             string stopPs = @"
 Stop-Service -Name 'UltraChillService' -Force -ErrorAction SilentlyContinue
 sc.exe delete 'UltraChillService' | Out-Null
+Get-CimInstance Win32_Process -Filter ""Name='UltraChill.Service.exe'"" | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Get-CimInstance Win32_Process -Filter ""Name='UltraChill.App.exe'"" | Where-Object { $_.CommandLine -like '*--host-agent*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 ";
             string stopPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "ultrachill_stop_svc.ps1");

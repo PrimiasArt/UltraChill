@@ -10,6 +10,8 @@ namespace UltraChill.Service;
 /// </summary>
 public static class SessionLauncher
 {
+    public static uint GetActiveConsoleSessionId() => WTSGetActiveConsoleSessionId();
+
     public static int? LaunchInActiveSession(string exePath, string arguments)
     {
         uint sessionId = WTSGetActiveConsoleSessionId();

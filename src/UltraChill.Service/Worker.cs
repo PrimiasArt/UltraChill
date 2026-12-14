@@ -8,6 +8,7 @@ public sealed class Worker : BackgroundService
 {
     private readonly ILogger<Worker> _logger;
     private int? _agentPid;
+    private uint? _agentSessionId;
 
     public Worker(ILogger<Worker> logger)
     {
@@ -24,36 +25,68 @@ public sealed class Worker : BackgroundService
 
         _logger.LogInformation("UltraChill Service Watchdog started in Session 0.");
         AuditLogger.Log("SVC", "UltraChillService Watchdog started in Session 0.");
-        string agentExe = ResolveAgentExePath();
+        string serviceExe = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "UltraChill.Service.exe");
 
-        while (!stoppingToken.IsCancellationRequested)
+        try
+        {
+            while (!stoppingToken.IsCancellationRequested)
+            {
+                try
+                {
+                    uint activeSession = SessionLauncher.GetActiveConsoleSessionId();
+                    if (_agentSessionId.HasValue && activeSession != 0xFFFFFFFF && _agentSessionId.Value != activeSession)
+                    {
+                        AuditLogger.Log("SVC", $"Console session changed ({_agentSessionId.Value} -> {activeSession}); respawning session-agent.");
+                        KillTrackedAgent();
+                    }
+
+                    if (!IsAgentRunning() && activeSession != 0xFFFFFFFF)
+                    {
+                        if (File.Exists(serviceExe))
+                        {
+                            _agentPid = SessionLauncher.LaunchInActiveSession(serviceExe, "--session-agent");
+                            if (_agentPid.HasValue)
+                            {
+                                _agentSessionId = activeSession;
+                                _logger.LogInformation("Launched SYSTEM session-agent (PID {Pid}) in console session {SessionId}.", _agentPid.Value, activeSession);
+                                AuditLogger.Log("SVC", $"Launched SYSTEM --session-agent (PID {_agentPid.Value}) in session {activeSession}.");
+                            }
+                        }
+                        else
+                        {
+                            _logger.LogWarning("Service executable not found at {Path}", serviceExe);
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Watchdog loop error");
+                }
+
+                await Task.Delay(1500, stoppingToken);
+            }
+        }
+        finally
+        {
+            KillTrackedAgent();
+        }
+    }
+
+    private void KillTrackedAgent()
+    {
+        if (_agentPid.HasValue)
         {
             try
             {
-                if (!IsAgentRunning())
-                {
-                    if (File.Exists(agentExe))
-                    {
-                        _agentPid = SessionLauncher.LaunchInActiveSession(agentExe, "--host-agent");
-                        if (_agentPid.HasValue)
-                        {
-                            _logger.LogInformation("Launched UltraChill host agent (PID {Pid}) in active console session.", _agentPid.Value);
-                            AuditLogger.Log("SVC", $"Launched UltraChill --host-agent (PID {_agentPid.Value}) in active session.");
-                        }
-                    }
-                    else
-                    {
-                        _logger.LogWarning("Host agent executable not found at {Path}", agentExe);
-                        AuditLogger.Log("SVC", $"Host agent executable not found at {agentExe}");
-                    }
-                }
+                var p = Process.GetProcessById(_agentPid.Value);
+                if (!p.HasExited)
+                    p.Kill(entireProcessTree: true);
             }
-            catch (Exception ex)
+            catch
             {
-                _logger.LogError(ex, "Watchdog loop error");
             }
-
-            await Task.Delay(1500, stoppingToken);
+            _agentPid = null;
+            _agentSessionId = null;
         }
     }
 
@@ -74,18 +107,6 @@ public sealed class Worker : BackgroundService
         }
 
         return HostAgentMutex.IsAgentActive();
-    }
-
-    private static string ResolveAgentExePath()
-    {
-        string baseDir = AppContext.BaseDirectory;
-        string sameDir = Path.Combine(baseDir, "UltraChill.App.exe");
-        if (File.Exists(sameDir))
-            return sameDir;
-
-        // Fallback for dev layout
-        string devPath = Path.GetFullPath(Path.Combine(baseDir, @"..\..\..\..\UltraChill.App\bin\Debug\net8.0-windows\UltraChill.App.exe"));
-        return devPath;
     }
 
     private async Task RunInteractiveHostAsync(CancellationToken ct)

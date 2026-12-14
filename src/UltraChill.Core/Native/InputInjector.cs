@@ -11,7 +11,8 @@ public static class InputInjector
 {
     public static void InjectMouse(MouseInputPayload payload)
     {
-        DesktopHelper.SwitchToInputDesktop();
+        if (!DesktopHelper.SwitchToInputDesktop())
+            return;
 
         int absX = (int)Math.Clamp(payload.NormalizedX * 65535.0, 0, 65535);
         int absY = (int)Math.Clamp(payload.NormalizedY * 65535.0, 0, 65535);
@@ -74,7 +75,8 @@ public static class InputInjector
 
     public static void InjectKey(KeyInputPayload payload)
     {
-        DesktopHelper.SwitchToInputDesktop();
+        if (!DesktopHelper.SwitchToInputDesktop())
+            return;
 
         uint flags = 0;
         if (payload.IsKeyUp)

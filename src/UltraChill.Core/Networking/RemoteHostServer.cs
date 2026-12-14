@@ -1,6 +1,8 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using System.Threading.Channels;
 using UltraChill.Core.Native;
 using UltraChill.Core.Protocol;
 using UltraChill.Core.Security;
@@ -213,38 +215,97 @@ public sealed class RemoteHostServer : IAsyncDisposable
             "Downloads",
             "UltraChill");
 
-        Task captureTask = Task.Run(async () =>
+        // Bounded channel (capacity 1, DropOldest) decouples GDI capture from network send
+        var frameChannel = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(1)
         {
-            int delayMs = 1000 / targetFps;
-            while (!sessionCts.IsCancellationRequested)
-            {
-                var sw = System.Diagnostics.Stopwatch.StartNew();
-                try
-                {
-                    var frame = capturer.CaptureFrame(quality, forceFullNext);
-                    if (frame is not null)
-                    {
-                        bool wasFull = forceFullNext;
-                        forceFullNext = false;
-                        byte[] encoded = FrameCodec.EncodeScreenFrame(frame.Value.Width, frame.Value.Height, wasFull, frame.Value.JpegBytes);
-                        await channel.SendPacketAsync(PacketType.ScreenFrame, encoded, sessionCts.Token).ConfigureAwait(false);
-                    }
-                }
-                catch (OperationCanceledException)
-                {
-                    break;
-                }
-                catch (Exception ex)
-                {
-                    Log($"Capture error: {ex.Message}");
-                    break;
-                }
+            FullMode = BoundedChannelFullMode.DropOldest,
+            SingleReader = true,
+            SingleWriter = true
+        });
 
-                int remaining = delayMs - (int)sw.ElapsedMilliseconds;
-                if (remaining > 1)
-                    await Task.Delay(remaining, sessionCts.Token).ConfigureAwait(false);
+        // Dedicated windowless OS thread for GDI capture so SetThreadDesktop(Winlogon) always succeeds
+        var captureThread = new Thread(() =>
+        {
+            int delayMs = Math.Max(10, 1000 / targetFps);
+            try
+            {
+                while (!sessionCts.IsCancellationRequested)
+                {
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    try
+                    {
+                        var frame = capturer.CaptureFrame(Volatile.Read(ref quality), Volatile.Read(ref forceFullNext));
+                        if (frame is not null)
+                        {
+                            bool wasFull = Volatile.Read(ref forceFullNext);
+                            Volatile.Write(ref forceFullNext, false);
+                            byte[] encoded = FrameCodec.EncodeScreenFrame(frame.Value.Width, frame.Value.Height, wasFull, frame.Value.JpegBytes);
+                            frameChannel.Writer.TryWrite(encoded);
+                        }
+                    }
+                    catch
+                    {
+                        // Transient desktop switch error (Default <-> Winlogon): reset cache and keep running!
+                        capturer.ResetCache();
+                        Thread.Sleep(200);
+                    }
+
+                    int remaining = delayMs - (int)sw.ElapsedMilliseconds;
+                    if (remaining > 1)
+                        Thread.Sleep(remaining);
+                }
+            }
+            finally
+            {
+                frameChannel.Writer.TryComplete();
+                DesktopHelper.CleanupThreadDesktop();
+            }
+        })
+        {
+            IsBackground = true,
+            Name = "UltraChill-Capture"
+        };
+        captureThread.Start();
+
+        Task frameSendTask = Task.Run(async () =>
+        {
+            try
+            {
+                await foreach (byte[] encoded in frameChannel.Reader.ReadAllAsync(sessionCts.Token).ConfigureAwait(false))
+                {
+                    await channel.SendPacketAsync(PacketType.ScreenFrame, encoded, sessionCts.Token).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                Log($"Frame send stopped: {ex.Message}");
+                sessionCts.Cancel();
             }
         }, sessionCts.Token);
+
+        // Dedicated windowless OS thread for SendInput so SetThreadDesktop(Winlogon) always succeeds
+        using var inputQueue = new BlockingCollection<Action>(boundedCapacity: 256);
+        var inputThread = new Thread(() =>
+        {
+            try
+            {
+                foreach (Action act in inputQueue.GetConsumingEnumerable(sessionCts.Token))
+                {
+                    try { act(); } catch { }
+                }
+            }
+            catch (OperationCanceledException) { }
+            finally
+            {
+                DesktopHelper.CleanupThreadDesktop();
+            }
+        })
+        {
+            IsBackground = true,
+            Name = "UltraChill-Input"
+        };
+        inputThread.Start();
 
         try
         {
@@ -258,11 +319,13 @@ public sealed class RemoteHostServer : IAsyncDisposable
                         break;
 
                     case PacketType.MouseEvent:
-                        InputInjector.InjectMouse(MouseInputPayload.FromBytes(payload));
+                        var mouse = MouseInputPayload.FromBytes(payload);
+                        inputQueue.TryAdd(() => InputInjector.InjectMouse(mouse));
                         break;
 
                     case PacketType.KeyEvent:
-                        InputInjector.InjectKey(KeyInputPayload.FromBytes(payload));
+                        var key = KeyInputPayload.FromBytes(payload);
+                        inputQueue.TryAdd(() => InputInjector.InjectKey(key));
                         break;
 
                     case PacketType.SpecialKey:
@@ -270,7 +333,7 @@ public sealed class RemoteHostServer : IAsyncDisposable
                         {
                             var sk = (SpecialKeyType)payload[0];
                             AuditLogger.Log("HOST", $"SpecialKey {sk} from {peer.DeviceId}");
-                            InputInjector.InjectSpecialKey(sk);
+                            inputQueue.TryAdd(() => InputInjector.InjectSpecialKey(sk));
                         }
                         break;
 
@@ -287,10 +350,10 @@ public sealed class RemoteHostServer : IAsyncDisposable
                                 _blankScreen.SetBlankScreen(arg != 0);
                                 break;
                             case RemoteControlCommand.SetQuality:
-                                quality = Math.Clamp(arg, 15, 95);
+                                Volatile.Write(ref quality, Math.Clamp(arg, 15, 95));
                                 break;
                             case RemoteControlCommand.RequestFullFrame:
-                                forceFullNext = true;
+                                Volatile.Write(ref forceFullNext, true);
                                 break;
                             case RemoteControlCommand.Disconnect:
                                 sessionCts.Cancel();
@@ -334,8 +397,11 @@ public sealed class RemoteHostServer : IAsyncDisposable
         finally
         {
             sessionCts.Cancel();
+            inputQueue.CompleteAdding();
             incomingFileStream?.Dispose();
-            try { await captureTask.ConfigureAwait(false); } catch { }
+            captureThread.Join(TimeSpan.FromSeconds(2));
+            inputThread.Join(TimeSpan.FromSeconds(2));
+            try { await frameSendTask.ConfigureAwait(false); } catch { }
         }
     }
 
