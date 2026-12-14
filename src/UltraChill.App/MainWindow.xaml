@@ -3,8 +3,8 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="UltraChill — Personal Secure Remote Desktop"
         Icon="Assets/app_icon.ico"
-        Width="940" Height="680"
-        MinWidth="860" MinHeight="620"
+        Width="980" Height="710"
+        MinWidth="900" MinHeight="650"
         WindowStartupLocation="CenterScreen"
         Background="#0B1120"
         Foreground="#F8FAFC">
@@ -67,10 +67,12 @@
                     <ListBox x:Name="IpListBox" Height="74" Margin="0,4,0,10"
                              Background="#1E293B" Foreground="#E2E8F0" BorderBrush="#334155"/>
 
-                    <CheckBox x:Name="AutoBlockCheck" Content="Tự động khóa chuột/phím vật lý khi có kết nối"
-                              Foreground="#E2E8F0" Margin="0,2" Click="SecurityOption_Click"/>
-                    <CheckBox x:Name="AutoBlankCheck" Content="Tự động làm tối màn hình (Blank Screen) khi có kết nối"
-                              Foreground="#E2E8F0" Margin="0,4,0,12" Click="SecurityOption_Click"/>
+                    <CheckBox x:Name="AutoBlockCheck" Foreground="#E2E8F0" Margin="0,2" Click="SecurityOption_Click">
+                        <TextBlock Text="Tự động khóa chuột/phím vật lý khi có kết nối" TextWrapping="Wrap"/>
+                    </CheckBox>
+                    <CheckBox x:Name="AutoBlankCheck" Foreground="#E2E8F0" Margin="0,4,0,12" Click="SecurityOption_Click">
+                        <TextBlock Text="Tự động làm tối màn hình (Blank Screen) khi có kết nối" TextWrapping="Wrap"/>
+                    </CheckBox>
 
                     <WrapPanel Margin="0,4,0,0">
                         <Button x:Name="ToggleHostBtn" Content="Khởi động Host" Margin="0,0,8,8" Click="ToggleHost_Click"/>

@@ -23,6 +23,7 @@ public sealed class Worker : BackgroundService
         }
 
         _logger.LogInformation("UltraChill Service Watchdog started in Session 0.");
+        AuditLogger.Log("SVC", "UltraChillService Watchdog started in Session 0.");
         string agentExe = ResolveAgentExePath();
 
         while (!stoppingToken.IsCancellationRequested)
@@ -35,11 +36,15 @@ public sealed class Worker : BackgroundService
                     {
                         _agentPid = SessionLauncher.LaunchInActiveSession(agentExe, "--host-agent");
                         if (_agentPid.HasValue)
+                        {
                             _logger.LogInformation("Launched UltraChill host agent (PID {Pid}) in active console session.", _agentPid.Value);
+                            AuditLogger.Log("SVC", $"Launched UltraChill --host-agent (PID {_agentPid.Value}) in active session.");
+                        }
                     }
                     else
                     {
                         _logger.LogWarning("Host agent executable not found at {Path}", agentExe);
+                        AuditLogger.Log("SVC", $"Host agent executable not found at {agentExe}");
                     }
                 }
             }
@@ -48,7 +53,7 @@ public sealed class Worker : BackgroundService
                 _logger.LogError(ex, "Watchdog loop error");
             }
 
-            await Task.Delay(1000, stoppingToken);
+            await Task.Delay(1500, stoppingToken);
         }
     }
 
@@ -68,12 +73,7 @@ public sealed class Worker : BackgroundService
             }
         }
 
-        return Process.GetProcessesByName("UltraChill.App")
-            .Any(p =>
-            {
-                try { return !p.HasExited; }
-                catch { return false; }
-            });
+        return HostAgentMutex.IsAgentActive();
     }
 
     private static string ResolveAgentExePath()

@@ -83,25 +83,28 @@ public partial class MainWindow : Window
 
     private void CheckServiceStatus()
     {
-        bool agentRunning = Process.GetProcessesByName("UltraChill.App")
-            .Any(p => p.Id != Environment.ProcessId);
-
-        _serviceRunning = agentRunning;
+        _serviceRunning = HostAgentMutex.IsAgentActive();
         if (_serviceRunning)
         {
             ServiceStatusText.Text = "Watchdog Service: Đang bảo vệ (Session-1 SYSTEM)";
             ServiceBadge.Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(6, 78, 59));
             ToggleHostBtn.IsEnabled = false;
             ToggleHostBtn.Content = "Đang chạy qua Service";
-            InstallServiceBtn.IsEnabled = false;
-            InstallServiceBtn.Content = "Service đang chạy";
-            AppendLog("Phát hiện UltraChill Host Agent đang được bảo vệ bởi Windows Service.");
+            InstallServiceBtn.IsEnabled = true;
+            InstallServiceBtn.Content = "Tắt Watchdog Service";
+            InstallServiceBtn.Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(185, 28, 28));
+            AppendLog("Phát hiện UltraChill Host Agent (--host-agent) đang lắng nghe qua Windows Service.");
         }
         else
         {
+            ServiceBadge.Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(30, 41, 59));
             ServiceStatusText.Text = App.IsRunningAsAdministrator()
                 ? "Watchdog Service: Chưa bật (Chế độ Admin)"
                 : "Watchdog Service: Chưa bật (Chế độ User - nên bật Admin/Service)";
+            ToggleHostBtn.IsEnabled = true;
+            InstallServiceBtn.IsEnabled = true;
+            InstallServiceBtn.Content = "Bật Watchdog Service (SYSTEM)";
+            InstallServiceBtn.Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(5, 150, 105));
         }
     }
 
@@ -204,7 +207,31 @@ public partial class MainWindow : Window
     {
         if (!App.IsRunningAsAdministrator())
         {
-            MessageBox.Show("Cần chạy UltraChill với quyền Administrator để cài đặt Windows Service.", "Thiếu quyền Admin", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show("Cần chạy UltraChill với quyền Administrator để quản lý Windows Service.", "Thiếu quyền Admin", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        if (_serviceRunning)
+        {
+            if (!VerifyMasterPinIfConfigured("Nhập Master PIN để dừng & gỡ Watchdog Service."))
+                return;
+
+            InstallServiceBtn.IsEnabled = false;
+            InstallServiceBtn.Content = "Đang tắt Service...";
+            string stopPs = @"
+Stop-Service -Name 'UltraChillService' -Force -ErrorAction SilentlyContinue
+sc.exe delete 'UltraChillService' | Out-Null
+Get-CimInstance Win32_Process -Filter ""Name='UltraChill.App.exe'"" | Where-Object { $_.CommandLine -like '*--host-agent*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+";
+            string stopPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "ultrachill_stop_svc.ps1");
+            System.IO.File.WriteAllText(stopPath, stopPs);
+            using (var p = Process.Start(new ProcessStartInfo("powershell.exe", $"-NoProfile -ExecutionPolicy Bypass -File \"{stopPath}\"") { CreateNoWindow = true, UseShellExecute = false }))
+            {
+                if (p is not null) await p.WaitForExitAsync();
+            }
+            await Task.Delay(1000);
+            CheckServiceStatus();
+            TryStartHostServer();
             return;
         }
 
@@ -217,6 +244,9 @@ public partial class MainWindow : Window
 
         try
         {
+            // Ensure current identity is saved in LocalMachine DPAPI scope before SYSTEM service reads it
+            _identity.Save(ConfigStore.DefaultIdentityPath);
+
             InstallServiceBtn.IsEnabled = false;
             InstallServiceBtn.Content = "Đang cài Service...";
 
@@ -231,8 +261,9 @@ if (Get-Service -Name 'UltraChillService' -ErrorAction SilentlyContinue) {{
     sc.exe delete 'UltraChillService' | Out-Null
     Start-Sleep -Seconds 2
 }}
-sc.exe create 'UltraChillService' binPath= '""{serviceExe}""' start= auto DisplayName= 'UltraChill Remote Desktop Watchdog' | Out-Null
-sc.exe failure 'UltraChillService' reset= 0 actions= restart/1000/restart/1000/restart/1000 | Out-Null
+$bin = '""' + '{serviceExe}' + '""'
+sc.exe create UltraChillService binPath= $bin start= auto DisplayName= ""UltraChill Remote Desktop Watchdog"" | Out-Null
+sc.exe failure UltraChillService reset= 0 actions= restart/1000/restart/1000/restart/1000 | Out-Null
 New-NetFirewallRule -DisplayName 'UltraChill Remote Desktop ({port})' -Direction Inbound -Protocol TCP -LocalPort {port} -Action Allow -ErrorAction SilentlyContinue | Out-Null
 Start-Service -Name 'UltraChillService'
 ";
@@ -249,22 +280,30 @@ Start-Service -Name 'UltraChillService'
             if (proc is not null)
                 await proc.WaitForExitAsync();
 
-            await Task.Delay(1500);
+            // Wait up to 5 seconds for --host-agent to acquire global mutex and bind port
+            for (int i = 0; i < 10; i++)
+            {
+                await Task.Delay(500);
+                if (HostAgentMutex.IsAgentActive())
+                    break;
+            }
+
             CheckServiceStatus();
-            MessageBox.Show("Đã cài đặt & khởi động UltraChillService (SYSTEM) thành công! Từ nay máy này được bảo vệ chống tắt tuyệt đối và điều khiển được cả UAC/Lock Screen.", "Thành công", MessageBoxButton.OK, MessageBoxImage.Information);
+            if (_serviceRunning)
+            {
+                MessageBox.Show("Đã cài đặt & khởi động UltraChillService (SYSTEM) thành công! Cổng kết nối đang mở dưới quyền SYSTEM.", "Thành công", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            else
+            {
+                TryStartHostServer();
+                MessageBox.Show("Service chưa thể khởi chạy Agent nền — đã tự động bật lại Host trực tiếp trên App để đảm bảo không gián đoạn kết nối.", "Thông báo", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
         }
         catch (Exception ex)
         {
             MessageBox.Show($"Lỗi cài đặt Service: {ex.Message}", "Lỗi", MessageBoxButton.OK, MessageBoxImage.Error);
+            CheckServiceStatus();
             TryStartHostServer();
-        }
-        finally
-        {
-            if (!_serviceRunning)
-            {
-                InstallServiceBtn.IsEnabled = true;
-                InstallServiceBtn.Content = "Bật Watchdog Service (SYSTEM)";
-            }
         }
     }
 

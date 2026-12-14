@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using UltraChill.Core.Security;
 
 namespace UltraChill.Service;
 
@@ -28,16 +29,20 @@ public static class SessionLauncher
                     currentProcessToken,
                     TOKEN_ALL_ACCESS,
                     IntPtr.Zero,
-                    SECURITY_IMPERSONATION_LEVEL.SecurityIdentification,
+                    SECURITY_IMPERSONATION_LEVEL.SecurityImpersonation,
                     TOKEN_TYPE.TokenPrimary,
                     out duplicatedToken))
             {
+                AuditLogger.Log("SVC", $"DuplicateTokenEx failed: {Marshal.GetLastWin32Error()}");
                 return null;
             }
 
             // Target the active console session
             if (!SetTokenInformation(duplicatedToken, TOKEN_INFORMATION_CLASS.TokenSessionId, ref sessionId, sizeof(uint)))
+            {
+                AuditLogger.Log("SVC", $"SetTokenInformation(TokenSessionId={sessionId}) failed: {Marshal.GetLastWin32Error()}");
                 return null;
+            }
 
             CreateEnvironmentBlock(out envBlock, duplicatedToken, false);
 
@@ -63,6 +68,7 @@ public static class SessionLauncher
                     ref si,
                     out PROCESS_INFORMATION pi))
             {
+                AuditLogger.Log("SVC", $"CreateProcessAsUser failed: {Marshal.GetLastWin32Error()}");
                 return null;
             }
 

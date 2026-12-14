@@ -158,9 +158,12 @@ public static class GitHubUpdater
         string batContent = $"""
             @echo off
             timeout /t 2 /nobreak >nul
+            net stop UltraChillService >nul 2>&1
+            taskkill /F /IM UltraChill.App.exe >nul 2>&1
             taskkill /F /PID {currentPid} >nul 2>&1
             timeout /t 1 /nobreak >nul
             xcopy /E /Y /I "{stagingDir}\*" "{targetDir}\" >nul
+            sc query UltraChillService >nul 2>&1 && net start UltraChillService >nul 2>&1
             start "" "{appExe}"
             del "%~f0"
             """;

@@ -39,20 +39,48 @@ public sealed class DeviceIdentity : IDisposable
 
         if (File.Exists(filePath))
         {
-            var json = File.ReadAllText(filePath);
-            var dto = JsonSerializer.Deserialize<StoredIdentity>(json);
-            if (dto is not null && !string.IsNullOrEmpty(dto.PrivateKeyPkcs8Base64))
+            try
             {
-                byte[] pkcs8Bytes = dto.IsDpapiProtected
-                    ? ProtectedData.Unprotect(
-                        Convert.FromBase64String(dto.PrivateKeyPkcs8Base64),
-                        null,
-                        DataProtectionScope.CurrentUser)
-                    : Convert.FromBase64String(dto.PrivateKeyPkcs8Base64);
+                var json = File.ReadAllText(filePath);
+                var dto = JsonSerializer.Deserialize<StoredIdentity>(json);
+                if (dto is not null && !string.IsNullOrEmpty(dto.PrivateKeyPkcs8Base64))
+                {
+                    byte[] raw = Convert.FromBase64String(dto.PrivateKeyPkcs8Base64);
+                    byte[]? pkcs8Bytes = null;
+                    bool migratedFromUserScope = false;
 
-                var ecdsa = ECDsa.Create();
-                ecdsa.ImportPkcs8PrivateKey(pkcs8Bytes, out _);
-                return new DeviceIdentity(ecdsa);
+                    if (!dto.IsDpapiProtected)
+                    {
+                        pkcs8Bytes = raw;
+                    }
+                    else
+                    {
+                        // Try LocalMachine first (works across both Admin UI and SYSTEM Service)
+                        try
+                        {
+                            pkcs8Bytes = ProtectedData.Unprotect(raw, null, DataProtectionScope.LocalMachine);
+                        }
+                        catch
+                        {
+                            // Fallback for legacy CurrentUser-protected files
+                            pkcs8Bytes = ProtectedData.Unprotect(raw, null, DataProtectionScope.CurrentUser);
+                            migratedFromUserScope = true;
+                        }
+                    }
+
+                    var ecdsa = ECDsa.Create();
+                    ecdsa.ImportPkcs8PrivateKey(pkcs8Bytes, out _);
+                    var loaded = new DeviceIdentity(ecdsa);
+                    if (migratedFromUserScope)
+                    {
+                        loaded.Save(filePath);
+                    }
+                    return loaded;
+                }
+            }
+            catch
+            {
+                // Corrupt or unreadable across user boundary -> regenerate with LocalMachine scope
             }
         }
 
@@ -75,7 +103,8 @@ public sealed class DeviceIdentity : IDisposable
         {
             if (OperatingSystem.IsWindows())
             {
-                toStore = ProtectedData.Protect(pkcs8, null, DataProtectionScope.CurrentUser);
+                // Use LocalMachine scope so both interactive Admin UI and SYSTEM Service Agent can load the key
+                toStore = ProtectedData.Protect(pkcs8, null, DataProtectionScope.LocalMachine);
                 dpapi = true;
             }
         }
