@@ -1,0 +1,343 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using UltraChill.Core.Native;
+using UltraChill.Core.Protocol;
+using UltraChill.Core.Security;
+
+namespace UltraChill.Core.Networking;
+
+public sealed class HostSessionEventArgs : EventArgs
+{
+    public required PeerInfo Peer { get; init; }
+    public required string Message { get; init; }
+}
+
+/// <summary>
+/// Listens for incoming encrypted remote-control connections, authenticates peers
+/// via Ed25519/ECDSA whitelist or Master PIN, streams desktop frames, and executes
+/// remote input / privacy controls.
+/// </summary>
+public sealed class RemoteHostServer : IAsyncDisposable
+{
+    private readonly DeviceIdentity _identity;
+    private readonly ConfigStore _configStore;
+    private readonly InputBlocker _inputBlocker = new();
+    private readonly BlankScreenManager _blankScreen = new();
+
+    private TcpListener? _listener;
+    private CancellationTokenSource? _cts;
+    private Task? _acceptTask;
+    private int _activeSessions;
+
+    public bool IsRunning => _listener is not null;
+    public int ActiveSessionCount => _activeSessions;
+
+    public event EventHandler<string>? LogMessage;
+    public event EventHandler<HostSessionEventArgs>? ClientConnected;
+    public event EventHandler<HostSessionEventArgs>? ClientDisconnected;
+
+    public RemoteHostServer(DeviceIdentity identity, ConfigStore configStore)
+    {
+        _identity = identity;
+        _configStore = configStore;
+    }
+
+    public void Start()
+    {
+        if (_listener is not null) return;
+
+        int port = _configStore.Config.ListenPort;
+        _cts = new CancellationTokenSource();
+        _listener = new TcpListener(IPAddress.Any, port);
+        _listener.Start();
+        Log($"Listening on 0.0.0.0:{port} (Device ID: {_identity.DeviceId})");
+        _acceptTask = AcceptLoopAsync(_cts.Token);
+    }
+
+    public async Task StopAsync()
+    {
+        if (_listener is null) return;
+
+        _cts?.Cancel();
+        _listener.Stop();
+        _listener = null;
+
+        if (_acceptTask is not null)
+        {
+            try { await _acceptTask.ConfigureAwait(false); } catch { }
+        }
+
+        _inputBlocker.SetBlocking(false);
+        _blankScreen.SetBlankScreen(false);
+        Log("Host server stopped.");
+    }
+
+    private async Task AcceptLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested && _listener is not null)
+        {
+            try
+            {
+                TcpClient tcp = await _listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
+                tcp.NoDelay = true;
+                _ = Task.Run(() => HandleClientAsync(tcp, ct), ct);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                Log($"Accept error: {ex.Message}");
+                await Task.Delay(500, ct).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async Task HandleClientAsync(TcpClient tcp, CancellationToken ct)
+    {
+        PeerInfo? peer = null;
+        try
+        {
+            using var _ = tcp;
+            await using var stream = tcp.GetStream();
+            await using var channel = await EncryptedChannel.HandshakeAsync(
+                stream,
+                _identity,
+                Environment.MachineName,
+                isServer: true,
+                ct).ConfigureAwait(false);
+
+            peer = channel.RemotePeer;
+            Log($"Handshake OK from {peer.DeviceName} ({peer.DeviceId})");
+
+            if (!await AuthenticatePeerAsync(channel, peer, ct).ConfigureAwait(false))
+            {
+                Log($"Authentication denied for {peer.DeviceName} ({peer.DeviceId})");
+                return;
+            }
+
+            Interlocked.Increment(ref _activeSessions);
+            ClientConnected?.Invoke(this, new HostSessionEventArgs { Peer = peer, Message = "Connected" });
+            Log($"Session started with {peer.DeviceName} ({peer.DeviceId})");
+
+            await RunSessionAsync(channel, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            Log($"Session ended ({peer?.DeviceId ?? "unknown"}): {ex.Message}");
+        }
+        finally
+        {
+            if (peer is not null)
+            {
+                int remaining = Interlocked.Decrement(ref _activeSessions);
+                if (remaining <= 0)
+                {
+                    _inputBlocker.SetBlocking(false);
+                    _blankScreen.SetBlankScreen(false);
+                }
+                ClientDisconnected?.Invoke(this, new HostSessionEventArgs { Peer = peer, Message = "Disconnected" });
+            }
+        }
+    }
+
+    private async Task<bool> AuthenticatePeerAsync(EncryptedChannel channel, PeerInfo peer, CancellationToken ct)
+    {
+        _configStore.Reload();
+        var cfg = _configStore.Config;
+
+        if (_configStore.IsTrustedPublicKey(peer.PublicKeySpki))
+        {
+            _configStore.TouchTrustedDevice(peer.PublicKeySpki);
+            await channel.SendPacketAsync(PacketType.AuthResult, new byte[] { 1 }, ct).ConfigureAwait(false);
+            return true;
+        }
+
+        if (cfg.AllowPinFallbackAuth && !string.IsNullOrEmpty(cfg.MasterPinHash))
+        {
+            await channel.SendPacketAsync(PacketType.AuthPinRequest, ReadOnlyMemory<byte>.Empty, ct).ConfigureAwait(false);
+            var (type, payload) = await channel.ReceivePacketAsync(ct).ConfigureAwait(false);
+            if (type == PacketType.AuthPinResponse)
+            {
+                string pin = Encoding.UTF8.GetString(payload);
+                if (PinProtector.VerifyPin(pin, cfg.MasterPinHash))
+                {
+                    await channel.SendPacketAsync(PacketType.AuthResult, new byte[] { 1 }, ct).ConfigureAwait(false);
+                    return true;
+                }
+            }
+        }
+
+        await channel.SendPacketAsync(PacketType.AuthResult, new byte[] { 0 }, ct).ConfigureAwait(false);
+        return false;
+    }
+
+    private async Task RunSessionAsync(EncryptedChannel channel, CancellationToken ct)
+    {
+        var cfg = _configStore.Config;
+        int quality = Math.Clamp(cfg.JpegQuality, 15, 95);
+        int targetFps = Math.Clamp(cfg.TargetFps, 5, 60);
+        bool forceFullNext = true;
+
+        if (cfg.AutoBlockInputOnConnect)
+            _inputBlocker.SetBlocking(true);
+        if (cfg.AutoBlankScreenOnConnect)
+            _blankScreen.SetBlankScreen(true);
+
+        using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using var capturer = new ScreenCapturer();
+
+        string? incomingFileName = null;
+        FileStream? incomingFileStream = null;
+        string downloadsDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            "Downloads",
+            "UltraChill");
+
+        Task captureTask = Task.Run(async () =>
+        {
+            int delayMs = 1000 / targetFps;
+            while (!sessionCts.IsCancellationRequested)
+            {
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                try
+                {
+                    var frame = capturer.CaptureFrame(quality, forceFullNext);
+                    if (frame is not null)
+                    {
+                        bool wasFull = forceFullNext;
+                        forceFullNext = false;
+                        byte[] encoded = FrameCodec.EncodeScreenFrame(frame.Value.Width, frame.Value.Height, wasFull, frame.Value.JpegBytes);
+                        await channel.SendPacketAsync(PacketType.ScreenFrame, encoded, sessionCts.Token).ConfigureAwait(false);
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    Log($"Capture error: {ex.Message}");
+                    break;
+                }
+
+                int remaining = delayMs - (int)sw.ElapsedMilliseconds;
+                if (remaining > 1)
+                    await Task.Delay(remaining, sessionCts.Token).ConfigureAwait(false);
+            }
+        }, sessionCts.Token);
+
+        try
+        {
+            while (!sessionCts.IsCancellationRequested)
+            {
+                var (type, payload) = await channel.ReceivePacketAsync(sessionCts.Token).ConfigureAwait(false);
+                switch (type)
+                {
+                    case PacketType.Ping:
+                        await channel.SendPacketAsync(PacketType.Pong, payload, sessionCts.Token).ConfigureAwait(false);
+                        break;
+
+                    case PacketType.MouseEvent:
+                        InputInjector.InjectMouse(MouseInputPayload.FromBytes(payload));
+                        break;
+
+                    case PacketType.KeyEvent:
+                        InputInjector.InjectKey(KeyInputPayload.FromBytes(payload));
+                        break;
+
+                    case PacketType.SpecialKey:
+                        if (payload.Length >= 1)
+                            InputInjector.InjectSpecialKey((SpecialKeyType)payload[0]);
+                        break;
+
+                    case PacketType.ControlCommand:
+                        var (cmd, arg) = FrameCodec.DecodeControlCommand(payload);
+                        switch (cmd)
+                        {
+                            case RemoteControlCommand.SetBlockInput:
+                                _inputBlocker.SetBlocking(arg != 0);
+                                break;
+                            case RemoteControlCommand.SetBlankScreen:
+                                _blankScreen.SetBlankScreen(arg != 0);
+                                break;
+                            case RemoteControlCommand.SetQuality:
+                                quality = Math.Clamp(arg, 15, 95);
+                                break;
+                            case RemoteControlCommand.RequestFullFrame:
+                                forceFullNext = true;
+                                break;
+                            case RemoteControlCommand.Disconnect:
+                                sessionCts.Cancel();
+                                break;
+                        }
+                        break;
+
+                    case PacketType.ClipboardText:
+                        string text = FrameCodec.DecodeString(payload);
+                        SetClipboardTextSta(text);
+                        break;
+
+                    case PacketType.FileOffer:
+                        incomingFileName = Path.GetFileName(FrameCodec.DecodeString(payload));
+                        if (!string.IsNullOrWhiteSpace(incomingFileName))
+                        {
+                            Directory.CreateDirectory(downloadsDir);
+                            string dest = Path.Combine(downloadsDir, incomingFileName);
+                            incomingFileStream?.Dispose();
+                            incomingFileStream = File.Create(dest);
+                            await channel.SendPacketAsync(PacketType.FileAccept, new byte[] { 1 }, sessionCts.Token).ConfigureAwait(false);
+                        }
+                        break;
+
+                    case PacketType.FileChunk:
+                        if (incomingFileStream is not null)
+                            await incomingFileStream.WriteAsync(payload, sessionCts.Token).ConfigureAwait(false);
+                        break;
+
+                    case PacketType.FileComplete:
+                        if (incomingFileStream is not null)
+                        {
+                            await incomingFileStream.DisposeAsync().ConfigureAwait(false);
+                            incomingFileStream = null;
+                            Log($"File received: {incomingFileName}");
+                        }
+                        break;
+                }
+            }
+        }
+        finally
+        {
+            sessionCts.Cancel();
+            incomingFileStream?.Dispose();
+            try { await captureTask.ConfigureAwait(false); } catch { }
+        }
+    }
+
+    private static void SetClipboardTextSta(string text)
+    {
+        var t = new Thread(() =>
+        {
+            try { System.Windows.Forms.Clipboard.SetText(text); } catch { }
+        });
+        t.SetApartmentState(ApartmentState.STA);
+        t.IsBackground = true;
+        t.Start();
+        t.Join(500);
+    }
+
+    private void Log(string msg) => LogMessage?.Invoke(this, msg);
+
+    public async ValueTask DisposeAsync()
+    {
+        await StopAsync().ConfigureAwait(false);
+        _inputBlocker.Dispose();
+        _blankScreen.Dispose();
+        _cts?.Dispose();
+    }
+}

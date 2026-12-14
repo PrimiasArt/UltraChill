@@ -1,0 +1,13 @@
+# .NET build artifacts
+bin/
+obj/
+*.user
+*.suo
+.vs/
+TestResults/
+dist/
+publish/
+
+# Sensitive local config
+identity.json
+config.json

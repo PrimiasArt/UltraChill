@@ -1,0 +1,50 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{D7762F49-2F1B-4C37-9E73-A2FC1F823F34}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "UltraChill.Core", "src\UltraChill.Core\UltraChill.Core.csproj", "{7B617809-FB0B-40EC-BAE3-14EC96DE27EA}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "UltraChill.Service", "src\UltraChill.Service\UltraChill.Service.csproj", "{E4947783-8328-4236-BD9E-2D1D88DDDFE3}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "UltraChill.App", "src\UltraChill.App\UltraChill.App.csproj", "{B5BFA33B-78BB-462F-BB15-1C9C8059D752}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{768DD5F4-F07C-4669-A8FE-2F89478FC3FB}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "UltraChill.Tests", "tests\UltraChill.Tests\UltraChill.Tests.csproj", "{731562EC-7CB8-4641-BBF5-B3604113CB7B}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{7B617809-FB0B-40EC-BAE3-14EC96DE27EA}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{7B617809-FB0B-40EC-BAE3-14EC96DE27EA}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{7B617809-FB0B-40EC-BAE3-14EC96DE27EA}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{7B617809-FB0B-40EC-BAE3-14EC96DE27EA}.Release|Any CPU.Build.0 = Release|Any CPU
+		{E4947783-8328-4236-BD9E-2D1D88DDDFE3}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{E4947783-8328-4236-BD9E-2D1D88DDDFE3}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{E4947783-8328-4236-BD9E-2D1D88DDDFE3}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{E4947783-8328-4236-BD9E-2D1D88DDDFE3}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B5BFA33B-78BB-462F-BB15-1C9C8059D752}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B5BFA33B-78BB-462F-BB15-1C9C8059D752}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B5BFA33B-78BB-462F-BB15-1C9C8059D752}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B5BFA33B-78BB-462F-BB15-1C9C8059D752}.Release|Any CPU.Build.0 = Release|Any CPU
+		{731562EC-7CB8-4641-BBF5-B3604113CB7B}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{731562EC-7CB8-4641-BBF5-B3604113CB7B}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{731562EC-7CB8-4641-BBF5-B3604113CB7B}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{731562EC-7CB8-4641-BBF5-B3604113CB7B}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{7B617809-FB0B-40EC-BAE3-14EC96DE27EA} = {D7762F49-2F1B-4C37-9E73-A2FC1F823F34}
+		{E4947783-8328-4236-BD9E-2D1D88DDDFE3} = {D7762F49-2F1B-4C37-9E73-A2FC1F823F34}
+		{B5BFA33B-78BB-462F-BB15-1C9C8059D752} = {D7762F49-2F1B-4C37-9E73-A2FC1F823F34}
+		{731562EC-7CB8-4641-BBF5-B3604113CB7B} = {768DD5F4-F07C-4669-A8FE-2F89478FC3FB}
+	EndGlobalSection
+EndGlobal

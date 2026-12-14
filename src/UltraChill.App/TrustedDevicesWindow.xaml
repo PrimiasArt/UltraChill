@@ -1,0 +1,48 @@
+<Window x:Class="UltraChill.App.TrustedDevicesWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Thiết bị tin cậy (Whitelist)"
+        Width="620" Height="440"
+        WindowStartupLocation="CenterOwner"
+        Background="#0F172A"
+        Foreground="#F8FAFC">
+    <Grid Margin="18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <TextBlock Text="Chỉ các thiết bị có Public Key trong danh sách này mới được kết nối tự động (không cần PIN)."
+                   Foreground="#94A3B8" TextWrapping="Wrap" Margin="0,0,0,12"/>
+
+        <ListView x:Name="DevicesList" Grid.Row="1" Background="#1E293B" Foreground="White" BorderBrush="#334155">
+            <ListView.View>
+                <GridView>
+                    <GridViewColumn Header="Tên thiết bị" Width="130" DisplayMemberBinding="{Binding Name}"/>
+                    <GridViewColumn Header="Device ID" Width="110" DisplayMemberBinding="{Binding DeviceId}"/>
+                    <GridViewColumn Header="Fingerprint" Width="220" DisplayMemberBinding="{Binding Fingerprint}"/>
+                    <GridViewColumn Header="Lần cuối" Width="115" DisplayMemberBinding="{Binding LastSeenUtc}"/>
+                </GridView>
+            </ListView.View>
+        </ListView>
+
+        <StackPanel Grid.Row="2" Margin="0,12,0,0">
+            <TextBlock Text="Thêm thiết bị tin cậy mới (dán Public Key từ máy điều khiển):" Foreground="#CBD5E1" Margin="0,0,0,6"/>
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="150"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBox x:Name="NameBox" Grid.Column="0" Height="32" Padding="6" Margin="0,0,8,0"
+                         Background="#1E293B" Foreground="White" BorderBrush="#334155" Text="My Laptop"/>
+                <TextBox x:Name="PubKeyBox" Grid.Column="1" Height="32" Padding="6" Margin="0,0,8,0"
+                         Background="#1E293B" Foreground="White" BorderBrush="#334155"/>
+                <Button Grid.Column="2" Content="Thêm" Margin="0,0,8,0" Click="Add_Click"/>
+                <Button Grid.Column="3" Content="Xóa chọn" Background="#DC2626" Click="Remove_Click"/>
+            </Grid>
+        </StackPanel>
+    </Grid>
+</Window>
